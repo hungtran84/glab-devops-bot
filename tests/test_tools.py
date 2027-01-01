@@ -1,0 +1,103 @@
+"""Unit tests for K8s, SQL, Grafana, RAG, and LLM tools."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from glab_devops_bot.config import Settings
+from glab_devops_bot.llm import LLMClient, LLMNotConfiguredError
+from glab_devops_bot.tools.k8s import KubernetesTools
+from glab_devops_bot.tools.rag import VectorizeRAG, chunk_text
+from glab_devops_bot.tools.sql import CloudSQLTools
+
+
+class FakeCursor:
+    def __init__(self, responses: list[object]) -> None:
+        self._responses = list(responses)
+        self._current: object = None
+
+    def execute(self, _sql: str, _params: object = None) -> None:
+        self._current = self._responses.pop(0)
+
+    def fetchone(self) -> object:
+        return self._current
+
+    def fetchall(self) -> object:
+        return self._current
+
+
+class FakeConn:
+    def __init__(self, responses: list[object]) -> None:
+        self.responses = responses
+        self.closed = False
+
+    def cursor(self) -> FakeCursor:
+        return FakeCursor(self.responses)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_sql_summary_and_redaction() -> None:
+    sql = CloudSQLTools(
+        instance_connection_name="p:r:i",
+        db_user="u",
+        conn_factory=lambda: FakeConn([(3, 150), [("Ready", 2), ("Failed", 1)], (4, -15)]),
+    )
+    summary = sql.get_platform_summary()
+    assert summary["total_users"] == 3
+    assert summary["total_coin_balance"] == 150
+    assert summary["lab_runs_by_status"]["Failed"] == 1
+
+    sql_users = CloudSQLTools(
+        instance_connection_name="p:r:i",
+        db_user="u",
+        conn_factory=lambda: FakeConn([[("secret.user@example.com", "user", "active", 50, "2027-01-01")]]),
+    )
+    balances = sql_users.get_user_balances()
+    assert len(balances) == 1
+    assert "secret.user" not in balances[0]["user"]
+    assert balances[0]["balance"] == 50
+
+
+def test_k8s_write_actions_blocked_by_default() -> None:
+    core = SimpleNamespace(
+        list_namespaced_pod=lambda _ns: SimpleNamespace(
+            items=[
+                SimpleNamespace(
+                    metadata=SimpleNamespace(namespace="glab-platform", name="glab-api-1"),
+                    status=SimpleNamespace(
+                        phase="Running",
+                        container_statuses=[SimpleNamespace(ready=True, restart_count=0)],
+                    ),
+                    spec=SimpleNamespace(node_name="node-1"),
+                )
+            ]
+        )
+    )
+    k8s = KubernetesTools(
+        write_actions_enabled=False, core_v1=core, apps_v1=SimpleNamespace(), custom_api=SimpleNamespace()
+    )
+    pods = k8s.list_pods()
+    assert pods[0]["name"] == "glab-api-1"
+    with pytest.raises(PermissionError):
+        k8s.restart_deployment("glab-api")
+    with pytest.raises(PermissionError):
+        k8s.delete_labsession("ls-1")
+
+
+def test_rag_chunking_and_unconfigured() -> None:
+    chunks = chunk_text("a" * 2500, max_chars=1000, overlap=100)
+    assert len(chunks) == 3
+    rag = VectorizeRAG(account_id="acc", api_token="")
+    assert rag.is_configured is False
+    res = rag.retrieve("test")
+    assert "error" in res[0]
+
+
+def test_llm_unconfigured_raises() -> None:
+    settings = Settings.from_env()
+    llm = LLMClient(settings)
+    if not llm.is_configured:
+        with pytest.raises(LLMNotConfiguredError):
+            llm.chat([{"role": "user", "content": "hi"}])
