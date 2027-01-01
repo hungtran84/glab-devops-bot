@@ -63,6 +63,14 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
+                    "name": "count_active_labs",
+                    "description": "Count active KubeLab labs by cross-checking Kubernetes LabSession CRs (by phase) and Prometheus kubelab_active_labs metric. Always prefer this for questions about how many or which labs are running.",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "k8s_list_pods",
                     "description": "List pods in a Kubernetes namespace (default glab-platform, or 'all').",
                     "parameters": {
@@ -259,6 +267,34 @@ class ToolRegistry:
             )
         return tools
 
+    def count_active_labs(self) -> dict[str, Any]:
+        labs = self.k8s.list_labsessions()
+        by_phase: dict[str, int] = {}
+        for lab in labs:
+            phase = str(lab.get("phase") or "Unknown")
+            by_phase[phase] = by_phase.get(phase, 0) + 1
+        prom_value: float | None = None
+        prom_error: str | None = None
+        try:
+            raw = self.grafana.query_prometheus("kubelab_active_labs")
+            parsed = json.loads(raw)
+            series = parsed.get("data") if isinstance(parsed, dict) else []
+            if isinstance(series, list) and series:
+                val = series[0].get("value")
+                if isinstance(val, list) and len(val) >= 2:
+                    prom_value = float(val[1])
+            else:
+                prom_value = 0.0
+        except Exception as exc:
+            prom_error = str(exc)
+        return {
+            "active_labs_k8s": len(labs),
+            "by_phase": by_phase,
+            "labs": labs,
+            "prometheus_kubelab_active_labs": prom_value,
+            "prometheus_error": prom_error,
+        }
+
     def execute(
         self,
         name: str,
@@ -267,6 +303,7 @@ class ToolRegistry:
     ) -> str:
         with tracer.start_as_current_span(f"tool.{name}"):
             try:
+                logger.info("Executing tool %s", name, extra={"event": "tool_call", "tool": name})
                 result = self._dispatch(name, arguments, pending_writes)
                 if isinstance(result, str):
                     return result
@@ -286,6 +323,8 @@ class ToolRegistry:
         args: dict[str, Any],
         pending_writes: list[PendingWriteAction] | None,
     ) -> Any:
+        if name == "count_active_labs":
+            return self.count_active_labs()
         if name == "k8s_list_pods":
             return self.k8s.list_pods(args.get("namespace"), bool(args.get("only_unhealthy", False)))
         if name == "k8s_list_events":

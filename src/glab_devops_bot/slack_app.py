@@ -79,6 +79,7 @@ def create_slack_app(settings: Settings) -> App:
             say(text=REFUSAL_TEXT, thread_ts=thread_ts)
             return
         text = MENTION_RE.sub("", str(event.get("text") or "")).strip()
+        logger.info("Handling Slack mention", extra={"event": "slack_mention", "user_id": user_id})
         if not text or text.lower() == "status":
             say(text=agent.quick_status(), thread_ts=thread_ts)
             return
@@ -93,6 +94,7 @@ def create_slack_app(settings: Settings) -> App:
             say(text=REFUSAL_TEXT)
             return
         text = str(event.get("text") or "").strip()
+        logger.info("Handling Slack DM", extra={"event": "slack_dm", "user_id": user_id})
         if not text:
             return
         if text.lower() == "status":

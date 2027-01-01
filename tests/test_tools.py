@@ -140,3 +140,37 @@ def test_agent_sanitizes_null_content_on_tool_turn() -> None:
     assert "Không có pod nào lỗi" in reply.text
     assert seen_messages[1][2]["content"] == ""
     assert "refusal" not in seen_messages[1][2]
+
+
+def test_grafana_extract_datasources_dict_and_list() -> None:
+    from glab_devops_bot.tools.grafana import GrafanaMCPClient
+
+    g = GrafanaMCPClient("http://mcp-grafana:8000/mcp")
+    responses = {
+        "list_datasources": '{"datasources":[{"id":2,"uid":"loki","type":"loki","isDefault":false},{"id":1,"uid":"prometheus","type":"prometheus","isDefault":true}],"total":2}',
+        "query_prometheus": '{"data":[]}',
+    }
+    g.call_tool = lambda name, args=None: responses[name]  # type: ignore[method-assign]
+    assert g._find_datasource_uid("prometheus") == "prometheus"
+    assert g._find_datasource_uid("loki") == "loki"
+    out = g.query_prometheus("kubelab_active_labs")
+    assert "No time series matched" in out
+
+
+def test_count_active_labs_crosscheck_and_fallback() -> None:
+    from glab_devops_bot.tools import ToolRegistry
+
+    class FakeK8s:
+        def list_labsessions(self):
+            return [{"name": "lab-1", "phase": "Ready", "scenario": "cka-1"}]
+
+    class FailingGrafana:
+        def query_prometheus(self, expr):
+            raise RuntimeError("prometheus down")
+
+    reg = ToolRegistry(Settings.from_env(), grafana=FailingGrafana(), k8s=FakeK8s())  # type: ignore[arg-type]
+    res = reg.count_active_labs()
+    assert res["active_labs_k8s"] == 1
+    assert res["by_phase"] == {"Ready": 1}
+    assert res["prometheus_kubelab_active_labs"] is None
+    assert "prometheus down" in str(res["prometheus_error"])

@@ -19,6 +19,7 @@ class GrafanaMCPClient:
         self.timeout = timeout
         self._session_id: str | None = None
         self._req_id = 0
+        self._ds_uid_cache: dict[str, str] = {}
 
     def _next_id(self) -> int:
         self._req_id += 1
@@ -67,7 +68,7 @@ class GrafanaMCPClient:
                 "params": {
                     "protocolVersion": "2025-03-26",
                     "capabilities": {},
-                    "clientInfo": {"name": "glab-devops-bot", "version": "0.1.0"},
+                    "clientInfo": {"name": "glab-devops-bot", "version": "0.1.2"},
                 },
             }
         )
@@ -100,6 +101,10 @@ class GrafanaMCPClient:
         if "error" in res:
             raise RuntimeError(f"mcp-grafana error: {res['error']}")
         result = res.get("result") or {}
+        if result.get("isError"):
+            content = result.get("content") or []
+            err_text = " ".join(str(c.get("text", c)) if isinstance(c, dict) else str(c) for c in content)
+            raise RuntimeError(f"mcp-grafana tool {name} failed: {err_text}")
         content = result.get("content") or []
         parts = []
         for item in content:
@@ -110,42 +115,93 @@ class GrafanaMCPClient:
         out = "\n".join(parts).strip()
         return out[:6000] if len(out) > 6000 else out
 
+    @staticmethod
+    def _extract_datasources(raw: str) -> list[dict[str, Any]]:
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            return []
+        if isinstance(parsed, list):
+            return [x for x in parsed if isinstance(x, dict)]
+        if isinstance(parsed, dict):
+            ds = parsed.get("datasources")
+            if isinstance(ds, list):
+                return [x for x in ds if isinstance(x, dict)]
+        return []
+
     def _find_datasource_uid(self, ds_type: str) -> str:
-        raw = self.call_tool("list_datasources", {"dsType": ds_type})
-        try:
-            items = json.loads(raw)
-            if isinstance(items, list) and items:
-                return str(items[0].get("uid") or "")
-        except Exception:
-            pass
-        raw_all = self.call_tool("list_datasources", {})
-        try:
-            items = json.loads(raw_all)
-            if isinstance(items, list):
-                for item in items:
-                    if ds_type.lower() in str(item.get("type", "")).lower():
-                        return str(item.get("uid") or "")
-        except Exception:
-            pass
+        key = ds_type.lower()
+        if key in self._ds_uid_cache:
+            return self._ds_uid_cache[key]
+
+        for query_args in ({"type": ds_type}, {}):
+            try:
+                raw = self.call_tool("list_datasources", query_args)
+            except Exception:
+                continue
+            items = self._extract_datasources(raw)
+            matching = [item for item in items if key in str(item.get("type", "")).lower() and item.get("uid")]
+            if matching:
+                # Prefer default datasource if present
+                matching.sort(key=lambda x: 0 if x.get("isDefault") else 1)
+                uid = str(matching[0]["uid"])
+                self._ds_uid_cache[key] = uid
+                return uid
         return ""
 
-    def query_prometheus(self, expr: str, datasource_uid: str = "") -> str:
+    def query_prometheus(
+        self,
+        expr: str,
+        datasource_uid: str = "",
+        query_type: str = "instant",
+        start_time: str = "",
+        end_time: str = "",
+    ) -> str:
         uid = datasource_uid or self._find_datasource_uid("prometheus")
-        if not uid:
-            return json.dumps({"error": "No Prometheus datasource found in Grafana"})
-        return self.call_tool(
-            "query_prometheus",
-            {"datasourceUid": uid, "expr": expr, "queryType": "instant"},
-        )
+        args: dict[str, Any] = {"expr": expr, "queryType": query_type or "instant"}
+        if uid:
+            args["datasourceUid"] = uid
+        if args["queryType"] == "range":
+            args["startTime"] = start_time or "now-1h"
+            args["endTime"] = end_time or "now"
+            args["stepSeconds"] = 60
+        elif end_time:
+            args["endTime"] = end_time
+        raw = self.call_tool("query_prometheus", args)
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and parsed.get("data") == []:
+                return json.dumps(
+                    {
+                        "expr": expr,
+                        "data": [],
+                        "note": "No time series matched (value is 0 or metric not yet emitted).",
+                    },
+                    ensure_ascii=False,
+                )
+        except Exception:
+            pass
+        return raw
 
-    def query_loki(self, logql: str, limit: int = 30, datasource_uid: str = "") -> str:
+    def query_loki(
+        self,
+        logql: str,
+        limit: int = 30,
+        datasource_uid: str = "",
+        start_rfc3339: str = "now-1h",
+        end_rfc3339: str = "now",
+    ) -> str:
         uid = datasource_uid or self._find_datasource_uid("loki")
-        if not uid:
-            return json.dumps({"error": "No Loki datasource found in Grafana"})
-        return self.call_tool(
-            "query_loki_logs",
-            {"datasourceUid": uid, "logql": logql, "limit": min(max(limit, 1), 100)},
-        )
+        args: dict[str, Any] = {
+            "logql": logql,
+            "limit": min(max(int(limit), 1), 100),
+            "startRfc3339": start_rfc3339,
+            "endRfc3339": end_rfc3339,
+            "format": "compact",
+        }
+        if uid:
+            args["datasourceUid"] = uid
+        return self.call_tool("query_loki_logs", args)
 
     def list_dashboards(self, query: str = "") -> str:
         return self.call_tool("search_dashboards", {"query": query})

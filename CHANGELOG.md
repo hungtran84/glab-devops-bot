@@ -2,6 +2,16 @@
 
 All notable changes to `glab-devops-bot` are documented in this file.
 
+## [v0.1.2] - 2027-01-01
+
+### Fixed
+- **mcp-grafana datasource resolution**: fixed GrafanaMCPClient._find_datasource_uid to pass type (not dsType) to list_datasources and parse the {"datasources": [...]} object returned by mcp-grafana v2.10.0 (plus caching resolved UIDs). Previously, both query_prometheus and query_loki failed with No Prometheus/Loki datasource found in Grafana.
+- **Empty Prometheus series handling**: annotate empty data: [] responses clearly so the LLM treats missing series as 0 instead of an error, and default query_loki to a 1-hour compact window.
+
+### Added
+- **count_active_labs tool**: dedicated high-level tool that cross-checks Kubernetes LabSession CRs (grouped by phase) with the Prometheus kubelab_active_labs metric, gracefully falling back to Kubernetes data if Prometheus is unavailable.
+- **Structured Slack & tool-call logging**: log incoming Slack mentions/DMs and tool executions at INFO level for easier troubleshooting.
+
 ## [v0.1.1] - 2027-01-01
 
 ### Fixed
