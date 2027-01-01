@@ -2,6 +2,12 @@
 
 All notable changes to `glab-devops-bot` are documented in this file.
 
+## [v0.1.1] - 2027-01-01
+
+### Fixed
+- **Workers AI multi-turn tool calling**: sanitize assistant tool-call messages before sending them back to Cloudflare Workers AI (replace `content: null` with `""` and omit `refusal: null`), fixing HTTP 400 `AiError: Bad input` on the second turn after a tool call.
+- **System prompt**: explicitly instruct the agent to consult `rag_retrieve` for runbook and troubleshooting questions alongside live cluster/observability tools.
+
 ## [v0.1.0] - 2027-01-01
 
 ### Added

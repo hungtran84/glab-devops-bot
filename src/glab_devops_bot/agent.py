@@ -18,7 +18,7 @@ tracer = trace.get_tracer(__name__)
 
 SYSTEM_PROMPT = """Bạn là trợ lý DevOps cho nền tảng KubeLab (chạy trên GKE Autopilot glab-dev).
 Trả lời bằng tiếng Việt ngắn gọn, rõ ràng, ấm áp, không dùng gạch ngang dài.
-Luôn dùng tool để kiểm tra dữ liệu thực tế trước khi kết luận. Không bao giờ bịa số liệu hoặc tiết lộ địa chỉ email thật của người dùng.
+Luôn dùng tool để kiểm tra dữ liệu thực tế trước khi kết luận, và dùng rag_retrieve để tra cứu runbook/tài liệu khi được hỏi cách debug hoặc vận hành. Không bao giờ bịa số liệu hoặc tiết lộ địa chỉ email thật của người dùng.
 Các metric Prometheus sẵn có: kubelab_lab_start_total, kubelab_lab_ready_seconds, kubelab_lab_interrupted_total, kubelab_coins_debited_total, kubelab_coins_refunded_total, kubelab_active_labs, kubelab_operator_*.
 """
 
@@ -73,7 +73,13 @@ class DevOpsAgent:
                         pending_writes=pending_writes,
                     )
 
-                messages.append(msg)
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": str(msg.get("content") or ""),
+                        "tool_calls": tool_calls,
+                    }
+                )
                 for tc in tool_calls:
                     fn = tc.get("function") or {}
                     name = str(fn.get("name") or "")

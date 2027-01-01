@@ -101,3 +101,42 @@ def test_llm_unconfigured_raises() -> None:
     if not llm.is_configured:
         with pytest.raises(LLMNotConfiguredError):
             llm.chat([{"role": "user", "content": "hi"}])
+
+
+def test_agent_sanitizes_null_content_on_tool_turn() -> None:
+    from glab_devops_bot.agent import DevOpsAgent
+
+    seen_messages: list[list[dict]] = []
+
+    class FakeLLM:
+        is_configured = True
+
+        def chat(self, messages, tools=None, temperature=0.2):
+            seen_messages.append(list(messages))
+            if len(seen_messages) == 1:
+                return {
+                    "role": "assistant",
+                    "content": None,
+                    "refusal": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "k8s_list_pods", "arguments": "{}"},
+                        }
+                    ],
+                }
+            return {"role": "assistant", "content": "Không có pod nào lỗi."}
+
+    class FakeRegistry:
+        def openai_tools(self):
+            return []
+
+        def execute(self, name, args, pending_writes=None):
+            return "[]"
+
+    agent = DevOpsAgent(llm=FakeLLM(), registry=FakeRegistry())
+    reply = agent.run("Có pod nào lỗi không?")
+    assert "Không có pod nào lỗi" in reply.text
+    assert seen_messages[1][2]["content"] == ""
+    assert "refusal" not in seen_messages[1][2]
